@@ -1,284 +1,149 @@
-// The garden itself: beds, crops, the gardener, days and seasons, coins.
-// This module never touches the screen — render.js paints this state and
-// main.js drives it one fixed step at a time.
+// Meadowbrook Garden — the garden itself: fifteen beds and what grows in them.
+// A bed is empty, or holds one crop with a growth stage, a watered flag
+// and maybe a weed. Growth, weeds, rain and harvest all live here; the
+// game loop only asks this module to plant, water, weed, end a day and
+// count what the basket holds.
+
 import {
-  CROPS, DAYS_TOTAL, DAY_SECONDS, GARDENER_SPEED, INTERACT_RANGE,
-  PLOT, START_COINS, START_SEEDS, WALK_ACT_RANGE, cropById, plotCentre, seasonOf,
-} from './settings.js';
+  BED_COLS, BED_ROWS, CROPS, RAIN_CHANCE, TOTAL_DAYS, WEED_CHANCE,
+  bedRect, cropById, seasonForDay,
+} from './config.js';
+import { chance } from './random.js';
 
-// What a step can report, as bits so several can ride together.
-export const EVENT_PLANT = 1;
-export const EVENT_WATER = 2;
-export const EVENT_HARVEST = 4;
-export const EVENT_COIN = 8;
-export const EVENT_WEED = 16;
-export const EVENT_DAY = 32;
-export const EVENT_OVER = 64;
-export const EVENT_ERROR = 128;
-
-const BOUNDS = { x0: 36, x1: 1244, y0: 84, y1: 522 };
-
-function freshPlots() {
-  const plots = [];
-  for (let row = 0; row < PLOT.rows; row += 1) {
-    for (let col = 0; col < PLOT.cols; col += 1) {
-      plots.push({ col, row, crop: null, stage: 0, watered: false, weed: false });
-    }
-  }
-  return plots;
+export function emptyBed() {
+  return { crop: null, stage: 0, watered: false, weed: false };
 }
 
-export function createGarden(random) {
-  const state = {
-    day: 1,
-    dayTime: 0,
-    weather: 'sun',
-    coins: START_COINS,
-    coinsEarned: 0,
-    harvests: 0,
-    pouch: {},
-    basket: {},
-    plots: freshPlots(),
-    gardener: { x: 640, y: 470, tx: null, ty: null, facing: 1, watering: 0, acting: 0 },
-    selected: 0,
-    floats: [],
-    drops: [],
-    message: '',
-    messageTime: 0,
-    over: false,
-    best: 0,
-  };
-  for (const crop of CROPS) {
-    state.pouch[crop.id] = START_SEEDS;
-    state.basket[crop.id] = 0;
-  }
-
-  function say(text) {
-    state.message = text;
-    state.messageTime = 3;
-  }
-
-  function plotAt(col, row) {
-    return state.plots[row * PLOT.cols + col];
-  }
-
-  function nearestPlot(x, y, range) {
-    let found = null;
-    let foundDistance = range;
-    for (const plot of state.plots) {
-      const centre = plotCentre(plot.col, plot.row);
-      const distance = Math.hypot(centre.x - x, centre.y - y);
-      if (distance < foundDistance) {
-        foundDistance = distance;
-        found = plot;
-      }
-    }
-    return found;
-  }
-
-  // Roll the day's weather; a rainy day waters every bed for free.
-  function rollWeather() {
-    const season = seasonOf(state.day);
-    state.weather = random() < season.rainChance ? (season.name === 'Winter' ? 'snow' : 'rain') : 'sun';
-    if (state.weather === 'rain') {
-      for (const plot of state.plots) plot.watered = true;
-    }
-  }
-
-  function plant(plot) {
-    const crop = CROPS[state.selected];
-    if (state.pouch[crop.id] <= 0) {
-      say(`No ${crop.name} seeds left — press B to buy one for ${crop.seedPrice} coins.`);
-      return EVENT_ERROR;
-    }
-    state.pouch[crop.id] -= 1;
-    plot.crop = crop.id;
-    plot.stage = 0;
-    plot.watered = false;
-    state.gardener.watering = 0;
-    return EVENT_PLANT;
-  }
-
-  function water(plot) {
-    plot.watered = true;
-    state.gardener.watering = 0.6;
-    return EVENT_WATER;
-  }
-
-  function harvest(plot) {
-    const crop = cropById(plot.crop);
-    const season = seasonOf(state.day);
-    const star = season.star === crop.id;
-    const value = crop.value * (star ? 2 : 1);
-    state.basket[crop.id] += 1;
-    state.coins += value;
-    state.coinsEarned += value;
-    state.harvests += 1;
-    const centre = plotCentre(plot.col, plot.row);
-    state.floats.push({ x: centre.x, y: centre.y - 20, text: `+${value}${star ? ' ★' : ''}`, life: 1.2 });
-    plot.crop = null;
-    plot.stage = 0;
-    plot.watered = false;
-    return EVENT_HARVEST | EVENT_COIN;
-  }
-
-  function clearWeed(plot) {
-    plot.weed = false;
-    return EVENT_PLANT;
-  }
-
-  // Work the bed nearest the gardener: clear a weed, plant an empty bed,
-  // harvest a ripe crop, water a thirsty one.
-  function interact() {
-    const gardener = state.gardener;
-    const plot = nearestPlot(gardener.x, gardener.y, INTERACT_RANGE);
-    if (!plot) return 0;
-    if (plot.weed) return clearWeed(plot);
-    if (!plot.crop) return plant(plot);
-    const crop = cropById(plot.crop);
-    if (plot.stage >= crop.stages - 1) return harvest(plot);
-    if (!plot.watered) return water(plot);
-    say('Already watered — it will grow when the day ends.');
-    return EVENT_ERROR;
-  }
-
-  function buySeed() {
-    const crop = CROPS[state.selected];
-    if (state.coins < crop.seedPrice) {
-      say(`Not enough coins for ${crop.name} seeds (${crop.seedPrice} coins).`);
-      return EVENT_ERROR;
-    }
-    state.coins -= crop.seedPrice;
-    state.pouch[crop.id] += 1;
-    return EVENT_COIN;
-  }
-
-  // Close the day: watered crops grow one stage, a weed may sprout, the next
-  // day's weather is rolled. Past day 12 the season is over.
-  function endDay() {
-    for (const plot of state.plots) {
-      if (plot.crop && plot.watered && !plot.weed) {
-        const crop = cropById(plot.crop);
-        if (plot.stage < crop.stages - 1) plot.stage += 1;
-      }
-      plot.watered = false;
-    }
-    const planted = state.plots.filter((plot) => plot.crop && !plot.weed);
-    if (planted.length > 0 && random() < 0.35) {
-      planted[Math.floor(random() * planted.length)].weed = true;
-    }
-    state.day += 1;
-    state.dayTime = 0;
-    if (state.day > DAYS_TOTAL) {
-      state.over = true;
-      return EVENT_DAY | EVENT_OVER;
-    }
-    rollWeather();
-    return EVENT_DAY;
-  }
-
-  // Walk toward a clicked bed, or drift with the held keys; on arrival at a
-  // clicked bed, work it.
-  function moveGardener(dt, mx, my) {
-    const gardener = state.gardener;
-    let vx = 0;
-    let vy = 0;
-    if (gardener.tx !== null && gardener.ty !== null) {
-      const dx = gardener.tx - gardener.x;
-      const dy = gardener.ty - gardener.y;
-      const distance = Math.hypot(dx, dy);
-      if (distance < 10) {
-        gardener.tx = null;
-        gardener.ty = null;
-        if (gardener.pending) {
-          gardener.pending = false;
-          return interact();
-        }
-        return 0;
-      }
-      vx = (dx / distance) * GARDENER_SPEED;
-      vy = (dy / distance) * GARDENER_SPEED;
-    } else {
-      const length = Math.hypot(mx, my);
-      if (length > 0) {
-        vx = (mx / length) * GARDENER_SPEED;
-        vy = (my / length) * GARDENER_SPEED;
-      }
-    }
-    if (vx !== 0) gardener.facing = vx > 0 ? 1 : -1;
-    gardener.x = Math.min(BOUNDS.x1, Math.max(BOUNDS.x0, gardener.x + vx * dt));
-    gardener.y = Math.min(BOUNDS.y1, Math.max(BOUNDS.y0, gardener.y + vy * dt));
-    return 0;
-  }
-
-  function spawnWeather(dt) {
-    if (state.weather === 'sun') return;
-    if (random() < dt * 22) {
-      state.drops.push({
-        x: 20 + random() * 1240,
-        y: -12,
-        speed: 260 + random() * 160,
-        drift: state.weather === 'rain' ? -40 : 12,
-        snow: state.weather === 'snow',
-      });
-    }
-    for (const drop of state.drops) {
-      drop.y += drop.speed * dt;
-      drop.x += drop.drift * dt;
-    }
-    state.drops = state.drops.filter((drop) => drop.y < 730);
-  }
-
-  rollWeather();
-
-  return {
-    state,
-    plotAt,
-    nearestPlot,
-    plant,
-    water,
-    harvest,
-    buySeed,
-    interact,
-    season() {
-      return seasonOf(state.day);
-    },
-    score() {
-      return state.coinsEarned + state.harvests * 5;
-    },
-    walkToPlot(col, row, actOnArrival) {
-      const centre = plotCentre(col, row);
-      // Stand beside the bed, not below it: below it the bed in the next row
-      // would be nearer, and the gardener would work the wrong bed.
-      const side = state.gardener.x < centre.x ? -1 : 1;
-      state.gardener.tx = centre.x + side * (PLOT.width / 2 + 24);
-      state.gardener.ty = centre.y;
-      state.gardener.pending = actOnArrival;
-    },
-    selectSeed(index) {
-      if (index >= 0 && index < CROPS.length) state.selected = index;
-    },
-    step(dt, mx, my, action) {
-      if (state.over) return 0;
-      let events = moveGardener(dt, mx, my);
-      if (action) events |= interact();
-      if (state.gardener.watering > 0) state.gardener.watering -= dt;
-      if (state.gardener.acting > 0) state.gardener.acting -= dt;
-      if (state.messageTime > 0) state.messageTime -= dt;
-      for (const float of state.floats) {
-        float.y -= 26 * dt;
-        float.life -= dt;
-      }
-      state.floats = state.floats.filter((float) => float.life > 0);
-      spawnWeather(dt);
-      state.dayTime += dt;
-      if (state.dayTime >= DAY_SECONDS) events |= endDay();
-      return events;
-    },
-    reset() {
-      const fresh = createGarden(random);
-      Object.keys(state).forEach((key) => delete state[key]);
-      Object.assign(state, fresh.state);
-    },
-  };
+export function createGarden() {
+  const beds = [];
+  for (let i = 0; i < BED_COLS * BED_ROWS; i++) beds.push(emptyBed());
+  return { beds };
 }
+
+export function bedAt(garden, col, row) {
+  return garden.beds[row * BED_COLS + col];
+}
+
+export function bedCenter(col, row) {
+  const r = bedRect(col, row);
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+}
+
+export function plantBed(bed, cropId) {
+  if (bed.crop) return false;
+  bed.crop = cropId;
+  bed.stage = 0;
+  bed.watered = false;
+  bed.weed = false;
+  return true;
+}
+
+export function waterBed(bed) {
+  if (!bed.crop || bed.watered) return false;
+  bed.watered = true;
+  return true;
+}
+
+export function pullWeed(bed) {
+  if (!bed.weed) return false;
+  bed.weed = false;
+  return true;
+}
+
+export function isRipe(bed) {
+  if (!bed.crop) return false;
+  return bed.stage >= cropById(bed.crop).stages;
+}
+
+// A harvest sells at once. The season's star crop pays double.
+export function harvestValue(bed, day) {
+  const crop = cropById(bed.crop);
+  const star = seasonForDay(day).star === crop.id;
+  return { coins: star ? crop.sell * 2 : crop.sell, star };
+}
+
+export function harvestBed(garden, index, day) {
+  const bed = garden.beds[index];
+  if (!isRipe(bed)) return null;
+  const value = harvestValue(bed, day);
+  const cropId = bed.crop;
+  garden.beds[index] = emptyBed();
+  return { cropId, coins: value.coins, star: value.star };
+}
+
+// Overnight: a watered, weed-free crop grows one stage; a thirsty or
+// weedy one waits. Soil dries, so watered resets for the new day.
+export function growOvernight(garden) {
+  for (const bed of garden.beds) {
+    if (bed.crop && bed.watered && !bed.weed && bed.stage < cropById(bed.crop).stages) {
+      bed.stage += 1;
+    }
+    bed.watered = false;
+  }
+}
+
+export function sproutWeeds(garden, rng) {
+  let count = 0;
+  for (const bed of garden.beds) {
+    if (bed.crop && !isRipe(bed) && !bed.weed && chance(rng, WEED_CHANCE)) {
+      bed.weed = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function rainWaters(garden) {
+  for (const bed of garden.beds) {
+    if (bed.crop) bed.watered = true;
+  }
+}
+
+export function countPlanted(garden) {
+  return garden.beds.filter((b) => b.crop).length;
+}
+
+export function countRipe(garden) {
+  return garden.beds.filter((b) => isRipe(b)).length;
+}
+
+export function countWeeds(garden) {
+  return garden.beds.filter((b) => b.weed).length;
+}
+
+export function nearestBedIndex(garden, x, y) {
+  let best = -1;
+  let bestDist = Infinity;
+  for (let row = 0; row < BED_ROWS; row++) {
+    for (let col = 0; col < BED_COLS; col++) {
+      const c = bedCenter(col, row);
+      const d = (c.x - x) * (c.x - x) + (c.y - y) * (c.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = row * BED_COLS + col;
+      }
+    }
+  }
+  return best;
+}
+
+export function bedIndexAtPoint(x, y) {
+  for (let row = 0; row < BED_ROWS; row++) {
+    for (let col = 0; col < BED_COLS; col++) {
+      const r = bedRect(col, row);
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
+        return row * BED_COLS + col;
+      }
+    }
+  }
+  return -1;
+}
+
+// Roll tomorrow's weather. Rain never falls in winter — snow does not water.
+export function rollWeather(rng, day) {
+  const season = seasonForDay(day);
+  if (!season.rain) return 'snow';
+  return chance(rng, RAIN_CHANCE) ? 'rain' : 'sunny';
+}
+
+export { CROPS, TOTAL_DAYS };

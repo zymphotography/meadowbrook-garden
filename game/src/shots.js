@@ -1,129 +1,115 @@
-// The four screenshot scenes behind ?shot=start|play|harvest|end. Each one
-// stages the real garden — by hand, or by playing the real rules forward with
-// a small bot (harvest the ripest bed, water the thirstiest, plant the empty
-// ones) — so every frame is what a short game really looks like, and the same
-// seed always gives the same frame.
-import { CROPS, STEP } from './settings.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Meadowbrook Garden — staged states for the four screenshots.
+// Each shot is a fixed, deterministic garden: the same seed always
+// stages the same beds, so the screenshots are honest renders of the
+// game's own code, just with the state set up instead of played into.
 
-const PLAY_SECONDS = 22;
+import { cropById } from './config.js';
 
-/** Put beds in chosen states: [col, row, cropId, stage, watered]. */
-function arrange(garden, beds) {
-  for (const [col, row, crop, stage, watered] of beds) {
-    const plot = garden.plotAt(col, row);
-    plot.crop = crop;
-    plot.stage = stage;
-    plot.watered = watered;
-    plot.weed = false;
-  }
+function setBed(state, col, row, cropId, stage, watered = false, weed = false) {
+  const bed = state.garden.beds[row * 5 + col];
+  bed.crop = cropId;
+  bed.stage = stage;
+  bed.watered = watered;
+  bed.weed = weed;
 }
 
-/** Set the numbers the HUD and the panel show for a scene. */
-function stock(garden, day, weather, coins, earned, harvests, pouch, basket) {
-  const state = garden.state;
-  state.day = day;
-  state.dayTime = 6;
-  state.weather = weather;
-  state.coins = coins;
-  state.coinsEarned = earned;
-  state.harvests = harvests;
-  state.over = false;
-  for (const crop of CROPS) {
-    state.pouch[crop.id] = pouch;
-    state.basket[crop.id] = basket[crop.id] ?? 0;
-  }
+function placeGardener(state, col, row) {
+  const x = 52 + col * 168 + 75;
+  const y = 96 + row * 126 + 52;
+  state.player.x = x;
+  // Stand just below the bed, in front of it, not over the next row's label.
+  state.player.y = y + 56;
+  state.player.tx = state.player.x;
+  state.player.ty = state.player.y;
 }
 
-/** The bot's next job: harvest ripe, water thirsty, plant empty, else rest. */
-function nextJob(garden) {
-  const state = garden.state;
-  let ripe = null;
-  let thirsty = null;
-  let empty = null;
-  for (const plot of state.plots) {
-    if (!plot.crop || plot.weed) continue;
-    const crop = CROPS.find((c) => c.id === plot.crop);
-    if (plot.stage >= crop.stages - 1) ripe ??= plot;
-    else if (!plot.watered) thirsty ??= plot;
+export function applyShot(state, shot) {
+  state.toasts = [];
+  state.time = 1200;
+  if (shot === 'start') {
+    state.mode = 'title';
+    state.calendar.day = 1;
+    state.calendar.weather = 'sunny';
+    setBed(state, 0, 0, 'carrot', 1, true);
+    setBed(state, 1, 0, 'carrot', 0);
+    setBed(state, 2, 0, 'sunflower', 1, true);
+    setBed(state, 3, 1, 'tomato', 2, true);
+    setBed(state, 1, 2, 'berry', 1);
+    placeGardener(state, 2, 1);
+    return;
   }
-  for (const plot of state.plots) {
-    if (!plot.crop && !plot.weed) {
-      empty = plot;
-      break;
-    }
+  if (shot === 'play') {
+    state.mode = 'playing';
+    state.calendar.day = 5;
+    state.calendar.weather = 'sunny';
+    state.coins = 46;
+    state.coinsEarned = 38;
+    state.harvests = 6;
+    state.basket = 6;
+    state.seeds = { carrot: 2, tomato: 1, sunflower: 1, berry: 0, pumpkin: 1 };
+    state.selected = 'tomato';
+    setBed(state, 0, 0, 'carrot', 2, true);
+    setBed(state, 1, 0, 'carrot', 3, true);
+    setBed(state, 2, 0, 'sunflower', 2, true);
+    setBed(state, 3, 0, 'tomato', 1);
+    setBed(state, 4, 0, 'pumpkin', 2, false, true);
+    setBed(state, 0, 1, 'tomato', 3, true);
+    setBed(state, 1, 1, 'berry', 2, true);
+    setBed(state, 2, 1, 'sunflower', 1);
+    setBed(state, 3, 1, 'carrot', 1, true);
+    setBed(state, 0, 2, 'berry', 3, true);
+    setBed(state, 1, 2, 'pumpkin', 3, true);
+    setBed(state, 2, 2, 'tomato', 2);
+    placeGardener(state, 2, 1);
+    // Keep the watering droplets visible for the staged shot.
+    state.wateringUntil = state.time + 60000;
+    state.toasts = [{ text: 'Watered. It will grow a stage tonight.', at: state.time }];
+    return;
   }
-  return ripe ?? thirsty ?? empty;
+  if (shot === 'harvest') {
+    state.mode = 'playing';
+    state.calendar.day = 8;
+    state.calendar.weather = 'sunny';
+    state.coins = 88;
+    state.coinsEarned = 104;
+    state.harvests = 12;
+    state.basket = 12;
+    state.seeds = { carrot: 1, tomato: 2, sunflower: 0, berry: 1, pumpkin: 2 };
+    state.selected = 'pumpkin';
+    setBed(state, 0, 0, 'pumpkin', 5, true);
+    setBed(state, 1, 0, 'tomato', 4, true);
+    setBed(state, 2, 0, 'pumpkin', 5, true);
+    setBed(state, 3, 0, 'carrot', 3, true);
+    setBed(state, 4, 0, 'sunflower', 3, true);
+    setBed(state, 0, 1, 'berry', 4, true);
+    setBed(state, 1, 1, 'tomato', 4, true);
+    setBed(state, 2, 1, 'sunflower', 2);
+    setBed(state, 3, 1, 'pumpkin', 4, true);
+    setBed(state, 0, 2, 'carrot', 2, true);
+    setBed(state, 1, 2, 'berry', 1);
+    placeGardener(state, 1, 0);
+    state.toasts = [{ text: '★ Star harvest! Pumpkin sold for 44 coins — double!', at: state.time }];
+    return;
+  }
+  if (shot === 'end') {
+    state.mode = 'over';
+    state.calendar.day = 12;
+    state.calendar.weather = 'snow';
+    state.coins = 64;
+    state.coinsEarned = 150;
+    state.harvests = 18;
+    state.basket = 18;
+    state.finalScore = 150 + 5 * 18;
+    state.seeds = { carrot: 0, tomato: 1, sunflower: 0, berry: 0, pumpkin: 0 };
+    setBed(state, 0, 0, 'pumpkin', 5, true);
+    setBed(state, 1, 0, 'carrot', 3, true);
+    setBed(state, 2, 0, 'sunflower', 3, true);
+    setBed(state, 0, 1, 'berry', 4, true);
+    setBed(state, 1, 1, 'tomato', 4, true);
+    placeGardener(state, 2, 1);
+    return;
+  }
+  void cropById;
 }
 
-function botStep(garden) {
-  const state = garden.state;
-  const gardener = state.gardener;
-  if (gardener.tx === null) {
-    const job = nextJob(garden);
-    if (!job) return;
-    if (!job.crop) garden.selectSeed((job.col + job.row) % CROPS.length);
-    garden.walkToPlot(job.col, job.row, true);
-  }
-  garden.step(STEP, 0, 0, false);
-}
-
-export function stageShot(name, garden) {
-  const state = garden.state;
-  garden.reset();
-  if (name === 'play') {
-    stock(garden, 3, 'sun', 41, 27, 5, 2, { carrot: 2, tomato: 1 });
-    arrange(garden, [
-      [0, 0, 'carrot', 2, true], [1, 0, 'tomato', 1, false], [2, 0, 'pumpkin', 0, false],
-      [3, 0, 'sunflower', 2, true], [4, 0, 'berry', 3, true],
-      [0, 1, 'tomato', 3, true], [1, 1, 'carrot', 1, false], [2, 1, 'berry', 2, false],
-      [3, 1, 'pumpkin', 2, true], [4, 1, 'sunflower', 1, false],
-      [0, 2, 'berry', 0, false], [1, 2, 'pumpkin', 3, true], [3, 2, 'carrot', 2, true],
-    ]);
-    for (let i = 0; i < PLAY_SECONDS / STEP; i += 1) botStep(garden);
-    return { screen: SCREEN_PLAY, best: garden.score() };
-  }
-  if (name === 'harvest') {
-    stock(garden, 6, 'sun', 86, 86, 12, 2, { carrot: 4, tomato: 3, pumpkin: 2, berry: 2, sunflower: 1 });
-    arrange(garden, [
-      [0, 0, 'carrot', 2, true], [1, 0, 'tomato', 3, true], [2, 0, 'pumpkin', 3, true],
-      [3, 0, 'sunflower', 2, true], [4, 0, 'berry', 3, true],
-      [0, 1, 'tomato', 3, true], [1, 1, 'pumpkin', 3, true], [2, 1, 'berry', 2, false],
-      [3, 1, 'carrot', 1, false], [4, 1, 'sunflower', 1, false],
-      [0, 2, 'pumpkin', 3, true], [2, 2, 'tomato', 2, false], [4, 2, 'berry', 3, true],
-    ]);
-    state.gardener.x = 640;
-    state.gardener.y = 400;
-    state.gardener.facing = 1;
-    state.gardener.watering = 0;
-    state.floats.push({ x: 660, y: 250, text: '+22 ★', life: 1.2 });
-    return { screen: SCREEN_PLAY, best: garden.score() };
-  }
-  if (name === 'end') {
-    stock(garden, 12, 'sun', 148, 148, 21, 1, { carrot: 6, tomato: 5, pumpkin: 4, berry: 3, sunflower: 3 });
-    arrange(garden, [
-      [0, 0, 'pumpkin', 3, true], [1, 0, 'tomato', 3, true], [2, 0, 'sunflower', 2, true],
-      [3, 0, 'berry', 3, true], [4, 0, 'carrot', 2, true],
-      [0, 1, 'tomato', 2, false], [1, 1, 'carrot', 1, false], [2, 1, 'pumpkin', 3, true],
-      [3, 1, 'berry', 2, false], [4, 1, 'sunflower', 2, true],
-    ]);
-    state.dayTime = 44;
-    state.over = true;
-    return { screen: SCREEN_OVER, best: garden.score() };
-  }
-  // start: the title over a garden already half grown, every required
-  // element in view — beds at several stages, the can, both inventories,
-  // and the season calendar.
-  stock(garden, 2, 'sun', 34, 12, 3, 3, { carrot: 1, tomato: 1 });
-  arrange(garden, [
-    [0, 0, 'carrot', 2, true], [1, 0, 'tomato', 1, false], [2, 0, 'sunflower', 2, true],
-    [3, 0, 'berry', 3, true], [4, 0, 'pumpkin', 0, false],
-    [0, 1, 'tomato', 3, true], [1, 1, 'carrot', 1, false], [2, 1, 'berry', 2, false],
-    [3, 1, 'pumpkin', 2, true], [4, 1, 'sunflower', 1, false],
-    [1, 2, 'carrot', 2, true], [2, 2, 'tomato', 2, false], [3, 2, 'berry', 0, false],
-  ]);
-  state.gardener.x = 1080;
-  state.gardener.y = 430;
-  state.gardener.facing = -1;
-  return { screen: SCREEN_TITLE, best: 0 };
-}
+export const SHOT_NAMES = ['start', 'play', 'harvest', 'end'];

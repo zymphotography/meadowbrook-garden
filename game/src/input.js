@@ -1,69 +1,77 @@
-// Keyboard and mouse. WASD or arrows walk, 1–5 pick a seed, Space plants /
-// waters / harvests, B buys a seed, P pauses, M mutes, Enter starts.
-// Clicking a bed walks the gardener there and works the bed on arrival.
-import { CROPS } from './settings.js';
+// Meadowbrook Garden — keyboard and mouse input.
+// Keys are polled each frame for walking; single presses are queued as
+// actions so one Space never plants twice. Clicks land as a point the
+// game can test against beds, seed slots and buttons.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_BUY = 4;
-export const ACTION_MUTE = 8;
-
-export function createInput(canvas, onPlotClick) {
-  const held = new Set();
-  let queuedActions = 0;
-  let queuedSeed = -1;
-
-  function keyOf(event) {
-    return event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  }
-
-  function onKeyDown(event) {
-    const key = keyOf(event);
-    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) event.preventDefault();
-    if (event.repeat) return;
-    held.add(key);
-    if (key === ' ' || key === 'enter') queuedActions |= ACTION_CONFIRM;
-    if (key === 'p' || key === 'escape') queuedActions |= ACTION_PAUSE;
-    if (key === 'b') queuedActions |= ACTION_BUY;
-    if (key === 'm') queuedActions |= ACTION_MUTE;
-    const seedIndex = CROPS.findIndex((crop) => crop.key === key);
-    if (seedIndex >= 0) queuedSeed = seedIndex;
-  }
-
-  function onKeyUp(event) {
-    held.delete(keyOf(event));
-  }
-
-  function onPointer(event) {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    onPlotClick((event.clientX - rect.left) * scaleX, (event.clientY - rect.top) * scaleY);
-  }
-
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  canvas.addEventListener('pointerdown', onPointer);
-
+export function createInput() {
   return {
-    takeActions() {
-      const taken = queuedActions;
-      queuedActions = 0;
-      return taken;
-    },
-    takeSelected() {
-      const taken = queuedSeed;
-      queuedSeed = -1;
-      return taken;
-    },
-    direction() {
-      let x = 0;
-      let y = 0;
-      if (held.has('a') || held.has('arrowleft')) x -= 1;
-      if (held.has('d') || held.has('arrowright')) x += 1;
-      if (held.has('w') || held.has('arrowup')) y -= 1;
-      if (held.has('s') || held.has('arrowdown')) y += 1;
-      return { x, y };
-    },
+    held: new Set(),
+    pressed: [],
+    click: null,
+    mouse: { x: 0, y: 0 },
   };
+}
+
+const KEY_NAMES = {
+  ArrowUp: 'up', KeyW: 'up',
+  ArrowDown: 'down', KeyS: 'down',
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyD: 'right',
+  Space: 'action',
+  Digit1: 'seed1', Digit2: 'seed2', Digit3: 'seed3', Digit4: 'seed4', Digit5: 'seed5',
+  KeyB: 'buy',
+  KeyN: 'nextDay',
+  KeyP: 'pause',
+  KeyM: 'mute',
+};
+
+export function bindInput(input, element) {
+  window.addEventListener('keydown', (event) => {
+    const name = KEY_NAMES[event.code];
+    if (!name) return;
+    event.preventDefault();
+    if (!event.repeat) input.pressed.push(name);
+    input.held.add(name);
+  });
+  window.addEventListener('keyup', (event) => {
+    const name = KEY_NAMES[event.code];
+    if (name) input.held.delete(name);
+  });
+  element.addEventListener('pointerdown', (event) => {
+    const rect = element.getBoundingClientRect();
+    const scaleX = element.width / rect.width;
+    const scaleY = element.height / rect.height;
+    const point = {
+      x: (event.clientX - rect.left) * scaleX,
+      y: (event.clientY - rect.top) * scaleY,
+    };
+    input.mouse = point;
+    input.click = point;
+  });
+}
+
+export function takePressed(input) {
+  const list = input.pressed;
+  input.pressed = [];
+  return list;
+}
+
+export function takeClick(input) {
+  const point = input.click;
+  input.click = null;
+  return point;
+}
+
+export function walkDirection(input) {
+  let dx = 0;
+  let dy = 0;
+  if (input.held.has('left')) dx -= 1;
+  if (input.held.has('right')) dx += 1;
+  if (input.held.has('up')) dy -= 1;
+  if (input.held.has('down')) dy += 1;
+  if (dx !== 0 && dy !== 0) {
+    dx *= Math.SQRT1_2;
+    dy *= Math.SQRT1_2;
+  }
+  return { dx, dy };
 }
